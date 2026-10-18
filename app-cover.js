@@ -53,6 +53,7 @@ const OFFLINE_STORES = {
 let offlineDb = null;
 let isOfflineSyncing = false;
 let consecutiveSyncFailures = 0;
+let queueRetryTimer = null;
 const baseRetryDelay = 1000;
 const maxRetryDelay = 30000;
 window.pendingSyncCount = 0;
@@ -78,25 +79,15 @@ function initOfflineDB() {
     });
 }
 
-// Perform active network connection ping test to verify DNS + API reachability
-async function verifyNetworkConnection() {
-    if (!navigator.onLine) return false;
-    try {
-        const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 3000);
-        // Ping supabase endpoint to verify actual connection reachability
-        const response = await fetch(supabaseUrl, {
-            method: 'HEAD',
-            mode: 'no-cors',
-            signal: controller.signal,
-            cache: 'no-store'
-        });
-        clearTimeout(timeoutId);
-        return true;
-    } catch (e) {
-        console.warn('Real network verification ping failed:', e);
-        return false;
-    }
+// Classify actual API failures; navigator.onLine alone cannot prove reachability.
+function showSyncFailure(error) {
+    const status = Number(error && (error.httpStatus || error.status)) || 0;
+    let message = '동기화 실패 · 재시도 대기';
+    if (status >= 500) message = '서버 오류 · 재시도 대기';
+    else if (status === 401 || status === 403) message = '인증/권한 오류 · 재시도 대기';
+    else if (!navigator.onLine) message = '오프라인 · 재시도 대기';
+    else if (!status && /fetch|network|timeout|abort|connection/i.test(String(error && error.message))) message = '연결 오류 · 재시도 대기';
+    updateSyncStatus('error', message);
 }
 
 // Add saving action to IndexedDB outbox queue
@@ -292,24 +283,31 @@ function mergeProjects(localProj, serverProj) {
 // Sync Queue Processor (FIFO with Exponential Backoff & conflict resolution)
 async function processOfflineQueue() {
     if (isOfflineSyncing) return;
+    if (queueRetryTimer !== null) clearTimeout(queueRetryTimer);
+    queueRetryTimer = null;
     isOfflineSyncing = true;
+    let savedAny = false;
     
     try {
         while (true) {
             const item = await getOldestOutboxItem();
             if (!item) {
                 consecutiveSyncFailures = 0;
-                if (currentUser) {
+                if (currentUser && savedAny && !pendingSaveProject) {
                     updateSyncStatus('success', '동기화 완료');
-                } else {
+                } else if (!currentUser) {
                     updateSyncStatus('error', '로컬 모드');
                 }
                 break;
             }
             
-            const isReallyOnline = await verifyNetworkConnection();
-            if (!isReallyOnline) {
-                updateSyncStatus('error', '오프라인 모드');
+            // Keep queued work if auth is not ready; never acknowledge an unsent save.
+            if (!supabaseClient || !currentUser) {
+                updateSyncStatus('error', '로컬 모드');
+                break;
+            }
+            if (!navigator.onLine) {
+                showSyncFailure(null);
                 scheduleQueueRetry();
                 break;
             }
@@ -319,13 +317,16 @@ async function processOfflineQueue() {
             try {
                 if (item.action === 'SAVE') {
                     // Fetch existing cloud metadata to resolve conflict
-                    const { data: serverProj, error: fetchError } = await supabaseClient
+                    const { data: serverProj, error: fetchError, status: fetchStatus } = await supabaseClient
                         .from('open_projects')
                         .select('updated_at, title, synopsis, ideas, chapters, cover_color')
                         .eq('id', item.projectId)
                         .maybeSingle();
                         
-                    if (fetchError) throw fetchError;
+                    if (fetchError) {
+                        fetchError.httpStatus = fetchStatus;
+                        throw fetchError;
+                    }
                     
                     if (serverProj) {
                         const localTime = new Date(item.payload.updatedAt || 0).getTime();
@@ -371,44 +372,43 @@ async function processOfflineQueue() {
                         // No version exists on the server. Save directly.
                         await saveProjectToCloud(item.payload);
                     }
+                } else {
+                    throw new Error('Unsupported queued action');
                 }
                 
                 await deleteFromOutbox(item.queueId);
+                savedAny = true;
                 consecutiveSyncFailures = 0;
             } catch (err) {
                 console.error('Failed to sync queue item:', err);
+                showSyncFailure(err);
                 scheduleQueueRetry();
                 break;
             }
         }
     } catch (e) {
         console.error('Queue processing failed:', e);
+        showSyncFailure(e);
+        scheduleQueueRetry();
     } finally {
         isOfflineSyncing = false;
     }
 }
 
 function scheduleQueueRetry() {
+    if (queueRetryTimer !== null) return;
     consecutiveSyncFailures++;
     const delay = Math.min(baseRetryDelay * Math.pow(2, consecutiveSyncFailures - 1), maxRetryDelay) + Math.random() * 200;
-    setTimeout(() => {
-        verifyNetworkConnection().then(online => {
-            if (online) {
-                processOfflineQueue();
-            }
-        });
+    queueRetryTimer = setTimeout(() => {
+        queueRetryTimer = null;
+        processOfflineQueue();
     }, delay);
 }
 
 // Network Online/Offline Change Event Listeners
-window.addEventListener('online', async () => {
-    const isReallyOnline = await verifyNetworkConnection();
-    if (isReallyOnline) {
-        updateSyncStatus('success', '동기화 완료');
-        processOfflineQueue();
-    } else {
-        updateSyncStatus('error', '동기화 실패');
-    }
+window.addEventListener('online', () => {
+    // Connectivity events only trigger an attempt; only a completed save is synced.
+    processOfflineQueue();
 });
 
 window.addEventListener('offline', () => {
@@ -446,6 +446,8 @@ try {
 
 // Sync Status UI helper
 function updateSyncStatus(status, message) {
+    // A successful unrelated read/profile write cannot acknowledge queued manuscripts.
+    if (status === 'success' && (window.pendingSyncCount > 0 || pendingSaveProject)) return;
     const badge = document.getElementById('cloud-sync-status');
     if (!badge) return;
     const text = badge.querySelector('.sync-text');
@@ -460,6 +462,12 @@ function updateSyncStatus(status, message) {
             '불러오는 중...': 'Loading...',
             '동기화 완료': 'Synced',
             '동기화 실패': 'Sync Failed',
+            '불러오기 완료': 'Loaded',
+            '서버 오류 · 재시도 대기': 'Server error · retry pending',
+            '인증/권한 오류 · 재시도 대기': 'Authentication/permission error · retry pending',
+            '오프라인 · 재시도 대기': 'Offline · retry pending',
+            '연결 오류 · 재시도 대기': 'Connection error · retry pending',
+            '동기화 실패 · 재시도 대기': 'Sync failed · retry pending',
             '로컬 모드': 'Local Mode',
             '동기화 중...': 'Syncing...',
             '필명 업데이트 중...': 'Updating pen name...',
@@ -473,14 +481,14 @@ function updateSyncStatus(status, message) {
 }
 
 async function saveProjectToCloud(proj) {
-    if (!supabaseClient || !currentUser) return;
+    if (!supabaseClient || !currentUser) throw new Error('Authentication required for cloud save');
     if (proj.id === "monote-manual-guide" && !isAdmin()) return; // Protect global user manual from overwrite unless admin
     
     const projectUserId = proj.id === "monote-manual-guide" 
         ? (proj.user_id || currentUser.id) 
         : currentUser.id;
 
-    const { error } = await supabaseClient
+    const { error, status } = await supabaseClient
         .from('open_projects')
         .upsert({
             id: proj.id,
@@ -493,7 +501,10 @@ async function saveProjectToCloud(proj) {
             created_at: proj.createdAt || new Date().toISOString(),
             user_id: projectUserId
         });
-    if (error) throw error;
+    if (error) {
+        error.httpStatus = status;
+        throw error;
+    }
     
     // Update profile statistics in the cloud in real-time
     if (!proj.id.startsWith("user-profile-")) {
@@ -589,10 +600,8 @@ async function initializeApp() {
     setupWritingViewport();
     renderBookshelf();
     
-    // Auto-process queue on startup if online
-    if (navigator.onLine) {
-        processOfflineQueue();
-    }
+    // Also inspect queued work offline so its state and retry schedule are restored.
+    processOfflineQueue();
     
     // Initially in bookshelf mode: show import/export, hide txt export
     if (importProjectTrigger) importProjectTrigger.style.display = '';
@@ -758,7 +767,7 @@ async function loadProjects() {
 
     // Fetch from Supabase (fetch manual for offline, or user projects only for logged in)
     if (supabaseClient) {
-        updateSyncStatus('syncing', '불러오는 중...');
+        if (!window.pendingSyncCount && !pendingSaveProject) updateSyncStatus('syncing', '불러오는 중...');
         try {
             let query = supabaseClient.from('open_projects').select('*');
             if (currentUser) {
@@ -862,7 +871,7 @@ async function loadProjects() {
             sortProjectsByOrder();
             storage.setItem('monote-projects', JSON.stringify(projects));
             renderBookshelf();
-            updateSyncStatus('success', '동기화 완료');
+            updateSyncStatus('success', '불러오기 완료');
 
             // Prompt user if server has newer versions
             if (newerOnServer.length > 0) {
@@ -870,7 +879,7 @@ async function loadProjects() {
             }
         } catch (err) {
             console.error('Failed to sync with Supabase:', err);
-            updateSyncStatus('error', '동기화 실패');
+            if (!window.pendingSyncCount && !pendingSaveProject) updateSyncStatus('error', '동기화 실패');
         }
     } else {
         updateSyncStatus('error', '로컬 모드');

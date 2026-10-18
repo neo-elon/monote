@@ -64,6 +64,7 @@ const OFFLINE_STORES = {
 let offlineDb = null;
 let isOfflineSyncing = false;
 let consecutiveSyncFailures = 0;
+let queueRetryTimer = null;
 const baseRetryDelay = 1e3;
 const maxRetryDelay = 3e4;
 window.pendingSyncCount = 0;
@@ -86,23 +87,14 @@ function initOfflineDB() {
     };
   });
 }
-async function verifyNetworkConnection() {
-  if (!navigator.onLine) return false;
-  try {
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 3e3);
-    const response = await fetch(supabaseUrl, {
-      method: "HEAD",
-      mode: "no-cors",
-      signal: controller.signal,
-      cache: "no-store"
-    });
-    clearTimeout(timeoutId);
-    return true;
-  } catch (e) {
-    console.warn("Real network verification ping failed:", e);
-    return false;
-  }
+function showSyncFailure(error) {
+  const status = Number(error && (error.httpStatus || error.status)) || 0;
+  let message = "\uB3D9\uAE30\uD654 \uC2E4\uD328 \xB7 \uC7AC\uC2DC\uB3C4 \uB300\uAE30";
+  if (status >= 500) message = "\uC11C\uBC84 \uC624\uB958 \xB7 \uC7AC\uC2DC\uB3C4 \uB300\uAE30";
+  else if (status === 401 || status === 403) message = "\uC778\uC99D/\uAD8C\uD55C \uC624\uB958 \xB7 \uC7AC\uC2DC\uB3C4 \uB300\uAE30";
+  else if (!navigator.onLine) message = "\uC624\uD504\uB77C\uC778 \xB7 \uC7AC\uC2DC\uB3C4 \uB300\uAE30";
+  else if (!status && /fetch|network|timeout|abort|connection/i.test(String(error && error.message))) message = "\uC5F0\uACB0 \uC624\uB958 \xB7 \uC7AC\uC2DC\uB3C4 \uB300\uAE30";
+  updateSyncStatus("error", message);
 }
 function addToOutbox(action, projectId, payload) {
   if (!offlineDb) return Promise.resolve();
@@ -268,30 +260,39 @@ function mergeProjects(localProj, serverProj) {
 }
 async function processOfflineQueue() {
   if (isOfflineSyncing) return;
+  if (queueRetryTimer !== null) clearTimeout(queueRetryTimer);
+  queueRetryTimer = null;
   isOfflineSyncing = true;
+  let savedAny = false;
   try {
     while (true) {
       const item = await getOldestOutboxItem();
       if (!item) {
         consecutiveSyncFailures = 0;
-        if (currentUser) {
+        if (currentUser && savedAny && !pendingSaveProject) {
           updateSyncStatus("success", "\uB3D9\uAE30\uD654 \uC644\uB8CC");
-        } else {
+        } else if (!currentUser) {
           updateSyncStatus("error", "\uB85C\uCEEC \uBAA8\uB4DC");
         }
         break;
       }
-      const isReallyOnline = await verifyNetworkConnection();
-      if (!isReallyOnline) {
-        updateSyncStatus("error", "\uC624\uD504\uB77C\uC778 \uBAA8\uB4DC");
+      if (!supabaseClient || !currentUser) {
+        updateSyncStatus("error", "\uB85C\uCEEC \uBAA8\uB4DC");
+        break;
+      }
+      if (!navigator.onLine) {
+        showSyncFailure(null);
         scheduleQueueRetry();
         break;
       }
       updateSyncStatus("syncing", "\uB3D9\uAE30\uD654 \uC911...");
       try {
         if (item.action === "SAVE") {
-          const { data: serverProj, error: fetchError } = await supabaseClient.from("open_projects").select("updated_at, title, synopsis, ideas, chapters, cover_color").eq("id", item.projectId).maybeSingle();
-          if (fetchError) throw fetchError;
+          const { data: serverProj, error: fetchError, status: fetchStatus } = await supabaseClient.from("open_projects").select("updated_at, title, synopsis, ideas, chapters, cover_color").eq("id", item.projectId).maybeSingle();
+          if (fetchError) {
+            fetchError.httpStatus = fetchStatus;
+            throw fetchError;
+          }
           if (serverProj) {
             const localTime = new Date(item.payload.updatedAt || 0).getTime();
             const serverTime = new Date(serverProj.updated_at || 0).getTime();
@@ -327,40 +328,38 @@ async function processOfflineQueue() {
           } else {
             await saveProjectToCloud(item.payload);
           }
+        } else {
+          throw new Error("Unsupported queued action");
         }
         await deleteFromOutbox(item.queueId);
+        savedAny = true;
         consecutiveSyncFailures = 0;
       } catch (err) {
         console.error("Failed to sync queue item:", err);
+        showSyncFailure(err);
         scheduleQueueRetry();
         break;
       }
     }
   } catch (e) {
     console.error("Queue processing failed:", e);
+    showSyncFailure(e);
+    scheduleQueueRetry();
   } finally {
     isOfflineSyncing = false;
   }
 }
 function scheduleQueueRetry() {
+  if (queueRetryTimer !== null) return;
   consecutiveSyncFailures++;
   const delay = Math.min(baseRetryDelay * Math.pow(2, consecutiveSyncFailures - 1), maxRetryDelay) + Math.random() * 200;
-  setTimeout(() => {
-    verifyNetworkConnection().then((online) => {
-      if (online) {
-        processOfflineQueue();
-      }
-    });
+  queueRetryTimer = setTimeout(() => {
+    queueRetryTimer = null;
+    processOfflineQueue();
   }, delay);
 }
-window.addEventListener("online", async () => {
-  const isReallyOnline = await verifyNetworkConnection();
-  if (isReallyOnline) {
-    updateSyncStatus("success", "\uB3D9\uAE30\uD654 \uC644\uB8CC");
-    processOfflineQueue();
-  } else {
-    updateSyncStatus("error", "\uB3D9\uAE30\uD654 \uC2E4\uD328");
-  }
+window.addEventListener("online", () => {
+  processOfflineQueue();
 });
 window.addEventListener("offline", () => {
   updateSyncStatus("error", "\uC624\uD504\uB77C\uC778 \uBAA8\uB4DC\uB85C \uC804\uD658\uB418\uC5C8\uC2B5\uB2C8\uB2E4. \uC791\uC131\uD558\uC2E0 \uB0B4\uC6A9\uC740 \uAE30\uAE30\uC5D0 \uC548\uC804\uD558\uAC8C \uC800\uC7A5\uB429\uB2C8\uB2E4.");
@@ -389,6 +388,7 @@ try {
   console.error("Authentication initialization failed:", err);
 }
 function updateSyncStatus(status, message) {
+  if (status === "success" && (window.pendingSyncCount > 0 || pendingSaveProject)) return;
   const badge = document.getElementById("cloud-sync-status");
   if (!badge) return;
   const text = badge.querySelector(".sync-text");
@@ -401,6 +401,12 @@ function updateSyncStatus(status, message) {
       "\uBD88\uB7EC\uC624\uB294 \uC911...": "Loading...",
       "\uB3D9\uAE30\uD654 \uC644\uB8CC": "Synced",
       "\uB3D9\uAE30\uD654 \uC2E4\uD328": "Sync Failed",
+      "\uBD88\uB7EC\uC624\uAE30 \uC644\uB8CC": "Loaded",
+      "\uC11C\uBC84 \uC624\uB958 \xB7 \uC7AC\uC2DC\uB3C4 \uB300\uAE30": "Server error \xB7 retry pending",
+      "\uC778\uC99D/\uAD8C\uD55C \uC624\uB958 \xB7 \uC7AC\uC2DC\uB3C4 \uB300\uAE30": "Authentication/permission error \xB7 retry pending",
+      "\uC624\uD504\uB77C\uC778 \xB7 \uC7AC\uC2DC\uB3C4 \uB300\uAE30": "Offline \xB7 retry pending",
+      "\uC5F0\uACB0 \uC624\uB958 \xB7 \uC7AC\uC2DC\uB3C4 \uB300\uAE30": "Connection error \xB7 retry pending",
+      "\uB3D9\uAE30\uD654 \uC2E4\uD328 \xB7 \uC7AC\uC2DC\uB3C4 \uB300\uAE30": "Sync failed \xB7 retry pending",
       "\uB85C\uCEEC \uBAA8\uB4DC": "Local Mode",
       "\uB3D9\uAE30\uD654 \uC911...": "Syncing...",
       "\uD544\uBA85 \uC5C5\uB370\uC774\uD2B8 \uC911...": "Updating pen name...",
@@ -412,10 +418,10 @@ function updateSyncStatus(status, message) {
   text.textContent = displayMessage;
 }
 async function saveProjectToCloud(proj) {
-  if (!supabaseClient || !currentUser) return;
+  if (!supabaseClient || !currentUser) throw new Error("Authentication required for cloud save");
   if (proj.id === "monote-manual-guide" && !isAdmin()) return;
   const projectUserId = proj.id === "monote-manual-guide" ? proj.user_id || currentUser.id : currentUser.id;
-  const { error } = await supabaseClient.from("open_projects").upsert({
+  const { error, status } = await supabaseClient.from("open_projects").upsert({
     id: proj.id,
     title: proj.title,
     synopsis: proj.synopsis || "",
@@ -426,7 +432,10 @@ async function saveProjectToCloud(proj) {
     created_at: proj.createdAt || (/* @__PURE__ */ new Date()).toISOString(),
     user_id: projectUserId
   });
-  if (error) throw error;
+  if (error) {
+    error.httpStatus = status;
+    throw error;
+  }
   if (!proj.id.startsWith("user-profile-")) {
     saveProfileToCloud(currentUser).catch(console.error);
   }
@@ -505,9 +514,7 @@ async function initializeApp() {
   setupEventListeners();
   setupWritingViewport();
   renderBookshelf();
-  if (navigator.onLine) {
-    processOfflineQueue();
-  }
+  processOfflineQueue();
   if (importProjectTrigger) importProjectTrigger.style.display = "";
   if (exportProjectBtn) exportProjectBtn.style.display = "";
   if (exportProjectTxtBtn) exportProjectTxtBtn.style.display = "none";
@@ -630,7 +637,7 @@ async function loadProjects() {
   sortProjectsByOrder();
   renderBookshelf();
   if (supabaseClient) {
-    updateSyncStatus("syncing", "\uBD88\uB7EC\uC624\uB294 \uC911...");
+    if (!window.pendingSyncCount && !pendingSaveProject) updateSyncStatus("syncing", "\uBD88\uB7EC\uC624\uB294 \uC911...");
     try {
       let query = supabaseClient.from("open_projects").select("*");
       if (currentUser) {
@@ -712,13 +719,13 @@ async function loadProjects() {
       sortProjectsByOrder();
       storage.setItem("monote-projects", JSON.stringify(projects));
       renderBookshelf();
-      updateSyncStatus("success", "\uB3D9\uAE30\uD654 \uC644\uB8CC");
+      updateSyncStatus("success", "\uBD88\uB7EC\uC624\uAE30 \uC644\uB8CC");
       if (newerOnServer.length > 0) {
         showSyncConflictDialog(newerOnServer);
       }
     } catch (err) {
       console.error("Failed to sync with Supabase:", err);
-      updateSyncStatus("error", "\uB3D9\uAE30\uD654 \uC2E4\uD328");
+      if (!window.pendingSyncCount && !pendingSaveProject) updateSyncStatus("error", "\uB3D9\uAE30\uD654 \uC2E4\uD328");
     }
   } else {
     updateSyncStatus("error", "\uB85C\uCEEC \uBAA8\uB4DC");
