@@ -1,18 +1,21 @@
 // Device-local layout preference; independent of manuscript storage and sync.
 (function () {
-    var grid = document.querySelector('.overview-grid');
-    var handle = document.getElementById('overview-resizer');
+    function setup(selector, id, key, defaultRatio) {
+    var grid = document.querySelector(selector);
+    var handle = document.getElementById(id);
     if (!grid || !handle) return;
-    var key = 'monote-overview-ratio', ratio = 0.5, timer, active = false, pending = null, lastTap = 0;
+    var ratio = defaultRatio, timer, active = false, pending = null, lastTap = 0;
     var wide = window.matchMedia('(min-width: 901px)');
-    try { var saved = Number(localStorage.getItem(key)); if (saved >= 0.3 && saved <= 0.7) ratio = saved; } catch (_) {}
+    try { var saved = Number(localStorage.getItem(key)); if (saved >= 0.2 && saved <= 0.7) ratio = saved; } catch (_) {}
     function render() {
-        grid.style.setProperty('--overview-left', ratio + 'fr');
-        grid.style.setProperty('--overview-right', (1 - ratio) + 'fr');
+        grid.style.setProperty('--split-left', ratio + 'fr');
+        grid.style.setProperty('--split-right', (1 - ratio) + 'fr');
+        handle.setAttribute('aria-valuemin', '20');
+        handle.setAttribute('aria-valuemax', '70');
         handle.setAttribute('aria-valuenow', Math.round(ratio * 100));
     }
     function persist() { try { localStorage.setItem(key, String(ratio)); } catch (_) {} }
-    function reset() { ratio = 0.5; render(); persist(); }
+    function reset() { ratio = defaultRatio; render(); persist(); }
     function start() {
         if (!pending || !wide.matches) return;
         active = true;
@@ -44,8 +47,8 @@
         }
         e.preventDefault();
         var rect = grid.getBoundingClientRect(), available = rect.width - 32;
-        var limit = Math.min(0.5, Math.max(0.3, 280 / available));
-        ratio = Math.max(limit, Math.min(1 - limit, (e.clientX - rect.left - 16) / available));
+        var limit = Math.min(0.5, Math.max(0.2, 240 / available));
+        ratio = Math.max(limit, Math.min(1 - Math.max(limit, 360 / available), (e.clientX - rect.left - 16) / available));
         render();
     }, { passive: false });
     window.addEventListener('pointerup', end);
@@ -58,10 +61,13 @@
     handle.addEventListener('keydown', function (e) {
         if (e.key === 'Home') reset();
         else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
-            ratio = Math.max(0.3, Math.min(0.7, ratio + (e.key === 'ArrowRight' ? 0.02 : -0.02)));
+            ratio = Math.max(0.2, Math.min(0.65, ratio + (e.key === 'ArrowRight' ? 0.02 : -0.02)));
             render(); persist();
         } else return;
         e.preventDefault();
     });
     render();
+    }
+    setup('.overview-grid', 'overview-resizer', 'monote-overview-ratio', 0.5);
+    setup('.writing-container-layout', 'writing-resizer', 'monote-writing-ratio', 0.26);
 }());
