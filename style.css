@@ -246,8 +246,8 @@ input, textarea {
 /* VIEW 1: OVERVIEW SCREEN */
 .overview-grid {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-    gap: 2rem;
+    grid-template-columns: minmax(280px, var(--overview-left, 0.5fr)) 32px minmax(280px, var(--overview-right, 0.5fr));
+    gap: 0;
 }
 
 @media (max-width: 900px) {
@@ -1904,3 +1904,11 @@ body.writing-viewport {
     padding-top: 0.25rem;
     padding-bottom: 0;
 }
+
+/* A wide touch target with a quiet divider for the overview panels. */
+#overview-resizer { cursor: col-resize; touch-action: pan-y; position: relative; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+#overview-resizer::after { content: ''; position: absolute; top: 0; bottom: 0; left: 15px; width: 1px; background: var(--border-color); }
+#overview-resizer:focus-visible::after, .resizing #overview-resizer::after { background: var(--text-primary); width: 3px; }
+.overview-grid.resizing, .overview-grid.resizing * { user-select: none !important; -webkit-user-select: none !important; cursor: col-resize !important; }
+.project-info-panel, .overview-grid > .chapters-panel { min-width: 0; }
+@media (max-width: 900px) { #overview-resizer { display: none; } }
