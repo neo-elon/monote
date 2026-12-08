@@ -1770,8 +1770,19 @@ input, textarea {
 }
 
 /* Only the writing screen occupies the visible viewport; other views retain page scrolling. */
-body.writing-viewport {
+html.writing-viewport-root {
+    height: 100%;
     overflow: hidden;
+    overscroll-behavior: none;
+}
+body.writing-viewport {
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    min-height: 0;
+    overflow: hidden;
+    overscroll-behavior: none;
 }
 
 .writing-viewport .app-container {

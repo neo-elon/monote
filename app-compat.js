@@ -1724,6 +1724,7 @@ function updateEditorCounts() {
   updateWritingViewport();
 }
 let writingLayoutFrame = null;
+let writingContentMeasurement = "";
 function setupWritingViewport() {
   window.addEventListener("resize", updateWritingViewport);
   if (window.visualViewport) {
@@ -1731,9 +1732,15 @@ function setupWritingViewport() {
     window.visualViewport.addEventListener("scroll", updateWritingViewport);
   }
   if (document.fonts) document.fonts.ready.then(updateWritingViewport);
+  if (window.ResizeObserver) {
+    const editorArea = document.querySelector(".editor-scroll-area");
+    if (editorArea) new ResizeObserver(updateWritingViewport).observe(editorArea);
+  }
 }
 function setWritingViewport(enabled) {
   document.body.classList.toggle("writing-viewport", enabled);
+  document.documentElement.classList.toggle("writing-viewport-root", enabled);
+  writingContentMeasurement = "";
   if (enabled) {
     window.scrollTo(0, 0);
     updateWritingViewport();
@@ -1762,6 +1769,17 @@ function resizeWritingContent() {
   const scrollArea = document.querySelector(".editor-scroll-area");
   const meta = document.querySelector(".editor-meta");
   const wrapper = chapterContentTextarea.parentElement;
+  const measurement = JSON.stringify([
+    scrollArea.clientWidth,
+    scrollArea.clientHeight,
+    chapterContentTextarea.value,
+    chapterTitleInput.value,
+    chapterSubtitleInput && chapterSubtitleInput.value,
+    getComputedStyle(chapterContentTextarea).fontSize,
+    getComputedStyle(chapterContentTextarea).lineHeight
+  ]);
+  if (measurement === writingContentMeasurement) return;
+  writingContentMeasurement = measurement;
   const previousScroll = scrollArea.scrollTop;
   adjustTitleHeight();
   const wrapperStyle = getComputedStyle(wrapper);
