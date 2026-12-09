@@ -113,36 +113,181 @@ function setupChapterPhotos() {
   input.addEventListener("change", async () => {
     const files = Array.from(input.files || []);
     input.value = "";
-    const originalProject = project;
-    const chapter = project && project.chapters.find((ch) => ch.id === activeChapterId);
-    if (!chapter || !files.length) return;
-    button.disabled = true;
-    status.textContent = "\uC0AC\uC9C4 \uC555\uCD95 \uC911\u2026";
-    let added = 0;
-    try {
-      for (const file of files) {
-        const encoded = await compressChapterPhoto(file);
-        if (project !== originalProject || activeChapterId !== chapter.id) throw new Error("\uD654\uBA74\uC774 \uBC14\uB00C\uC5B4 \uC0AC\uC9C4 \uCD94\uAC00\uB97C \uC911\uB2E8\uD588\uC2B5\uB2C8\uB2E4. \uC6D0\uB798 \uCC55\uD130\uC5D0\uC11C \uB2E4\uC2DC \uC120\uD0DD\uD574 \uC8FC\uC138\uC694.");
-        const photos = chapter.photos || [];
-        const photo = Object.assign(encoded, { id: "photo-" + Date.now() + "-" + Math.random().toString(36).slice(2), caption: "", updatedAt: Date.now() });
-        chapter.photos = photos.concat(photo);
-        const serialized = JSON.stringify(projects.map((item) => item.id === originalProject.id ? originalProject : item));
-        try {
-          if (serialized.length > 18e5) throw new Error("capacity");
-          window.localStorage.setItem("monote-projects", serialized);
-        } catch (_) {
-          chapter.photos = photos;
-          throw new Error("\uC0AC\uC9C4\uC744 \uC800\uC7A5\uD560 \uACF5\uAC04\uC774 \uBD80\uC871\uD569\uB2C8\uB2E4. JSON \uBC31\uC5C5 \uD6C4 \uBD88\uD544\uC694\uD55C \uC0AC\uC9C4\uC744 \uC815\uB9AC\uD574 \uC8FC\uC138\uC694. \uC6D0\uACE0\uB294 \uC720\uC9C0\uB429\uB2C8\uB2E4.");
-        }
-        triggerSave();
-        added++;
-        renderChapterPhotos();
+    await importChapterPhotoFiles(files);
+  });
+}
+async function importChapterPhotoFiles(files) {
+  const button = document.getElementById("add-chapter-photo");
+  const status = document.getElementById("photo-upload-status");
+  const originalProject = project;
+  const chapter = project && project.chapters.find((ch) => ch.id === activeChapterId);
+  if (!chapter || !files.length) return;
+  button.disabled = true;
+  status.textContent = "\uC0AC\uC9C4 \uC555\uCD95 \uC911\u2026";
+  let added = 0;
+  try {
+    for (const file of files) {
+      const encoded = await compressChapterPhoto(file);
+      if (project !== originalProject || activeChapterId !== chapter.id) throw new Error("\uD654\uBA74\uC774 \uBC14\uB00C\uC5B4 \uC0AC\uC9C4 \uCD94\uAC00\uB97C \uC911\uB2E8\uD588\uC2B5\uB2C8\uB2E4. \uC6D0\uB798 \uCC55\uD130\uC5D0\uC11C \uB2E4\uC2DC \uC120\uD0DD\uD574 \uC8FC\uC138\uC694.");
+      const photos = chapter.photos || [];
+      const photo = Object.assign(encoded, { id: "photo-" + Date.now() + "-" + Math.random().toString(36).slice(2), caption: "", updatedAt: Date.now() });
+      chapter.photos = photos.concat(photo);
+      const serialized = JSON.stringify(projects.map((item) => item.id === originalProject.id ? originalProject : item));
+      try {
+        if (serialized.length > 18e5) throw new Error("capacity");
+        window.localStorage.setItem("monote-projects", serialized);
+      } catch (_) {
+        chapter.photos = photos;
+        throw new Error("\uC0AC\uC9C4\uC744 \uC800\uC7A5\uD560 \uACF5\uAC04\uC774 \uBD80\uC871\uD569\uB2C8\uB2E4. JSON \uBC31\uC5C5 \uD6C4 \uBD88\uD544\uC694\uD55C \uC0AC\uC9C4\uC744 \uC815\uB9AC\uD574 \uC8FC\uC138\uC694. \uC6D0\uACE0\uB294 \uC720\uC9C0\uB429\uB2C8\uB2E4.");
       }
-      status.textContent = added + "\uC7A5 \uCD94\uAC00 \uC644\uB8CC";
-      document.getElementById("chapter-photos").scrollIntoView({ block: "nearest" });
+      triggerSave();
+      added++;
+      renderChapterPhotos();
+    }
+    status.textContent = added + "\uC7A5 \uCD94\uAC00 \uC644\uB8CC";
+    document.getElementById("chapter-photos").scrollIntoView({ block: "nearest" });
+    return added;
+  } catch (error) {
+    status.textContent = error.message;
+  } finally {
+    button.disabled = false;
+  }
+}
+const GOOGLE_PHOTOS_SCOPE = "https://www.googleapis.com/auth/photospicker.mediaitems.readonly";
+const GOOGLE_PHOTOS_API = "https://photospicker.googleapis.com/v1/";
+let googlePhotosOperation = null;
+function googlePhotosError(status, reason) {
+  if (reason === "SERVICE_DISABLED" || reason === "accessNotConfigured") return "Google Cloud\uC5D0\uC11C Photos Picker API\uB97C \uD65C\uC131\uD654\uD574\uC57C \uD569\uB2C8\uB2E4. monote \uB85C\uADF8\uC778\uC5D0 \uC0AC\uC6A9\uD558\uB294 \uD504\uB85C\uC81D\uD2B8\uC5D0\uC11C \uC124\uC815\uD574 \uC8FC\uC138\uC694.";
+  if (status === 401 || status === 403) return "Google \uD3EC\uD1A0 \uC811\uADFC \uAD8C\uD55C\uC744 \uD655\uC778\uD574 \uC8FC\uC138\uC694. Google \uD3EC\uD1A0 \uBC84\uD2BC\uC744 \uB2E4\uC2DC \uB20C\uB7EC \uAC19\uC740 \uACC4\uC815\uC73C\uB85C \uC811\uADFC\uC744 \uD5C8\uC6A9\uD574 \uC8FC\uC138\uC694.";
+  return "Google \uD3EC\uD1A0 \uC694\uCCAD\uC744 \uC644\uB8CC\uD558\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4. \uC5F0\uACB0\uC744 \uD655\uC778\uD558\uACE0 \uB2E4\uC2DC \uC2DC\uB3C4\uD574 \uC8FC\uC138\uC694.";
+}
+async function googlePhotosRequest(path, token, options = {}) {
+  const response = await fetch(GOOGLE_PHOTOS_API + path, Object.assign({}, options, {
+    headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" }
+  }));
+  if (!response.ok) {
+    const body = await response.json().catch(() => ({}));
+    const error = body.error || {};
+    const reason = (error.details || []).map((detail) => detail.reason).filter(Boolean)[0] || ((error.errors || [])[0] || {}).reason;
+    throw new Error(googlePhotosError(response.status, reason));
+  }
+  return response.status === 204 ? {} : response.json();
+}
+function googlePhotosDuration(value, fallback) {
+  const duration = parseFloat(value);
+  return Number.isFinite(duration) && duration >= 0 ? duration * 1e3 : fallback;
+}
+async function authorizeGooglePhotos() {
+  if (!supabaseClient || !currentUser || !project || activeChapterId === null) {
+    throw new Error("\uBA3C\uC800 Google \uACC4\uC815\uC73C\uB85C \uB85C\uADF8\uC778\uD558\uACE0 \uC0AC\uC9C4\uC744 \uB123\uC744 \uCC55\uD130\uB97C \uC5F4\uC5B4 \uC8FC\uC138\uC694.");
+  }
+  flushPendingSave();
+  sessionStorage.setItem("monote-photos-connect", JSON.stringify({
+    userId: currentUser.id,
+    projectId: project.id,
+    chapterId: activeChapterId,
+    time: Date.now()
+  }));
+  const { error } = await supabaseClient.auth.signInWithOAuth({ provider: "google", options: {
+    scopes: GOOGLE_PHOTOS_SCOPE,
+    redirectTo: window.location.origin + window.location.pathname,
+    queryParams: { prompt: "consent", include_granted_scopes: "true", login_hint: currentUser.email || "" }
+  } });
+  if (error) {
+    sessionStorage.removeItem("monote-photos-connect");
+    throw new Error("Google \uD3EC\uD1A0 \uC5F0\uACB0\uC744 \uC2DC\uC791\uD558\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4. \uB2E4\uC2DC \uC2DC\uB3C4\uD574 \uC8FC\uC138\uC694.");
+  }
+}
+function setupGooglePhotos() {
+  const button = document.getElementById("google-photos-button");
+  const cancel = document.getElementById("google-photos-cancel");
+  const status = document.getElementById("photo-upload-status");
+  let connection = null;
+  try {
+    connection = JSON.parse(sessionStorage.getItem("monote-photos-connect") || "null");
+  } catch (_) {
+  }
+  if (connection && Date.now() - connection.time < 10 * 60 * 1e3) {
+    button.textContent = "Google \uD3EC\uD1A0\uC5D0\uC11C \uC120\uD0DD";
+  } else {
+    sessionStorage.removeItem("monote-photos-connect");
+    connection = null;
+  }
+  cancel.addEventListener("click", () => {
+    if (googlePhotosOperation) googlePhotosOperation.cancelled = true;
+    status.textContent = "\uC0AC\uC9C4 \uC120\uD0DD\uC744 \uCDE8\uC18C\uD588\uC2B5\uB2C8\uB2E4.";
+  });
+  button.addEventListener("click", async () => {
+    if (googlePhotosOperation) return;
+    let pickerWindow = null;
+    const operation = { cancelled: false };
+    googlePhotosOperation = operation;
+    button.disabled = true;
+    let token, session;
+    try {
+      if (!connection) {
+        await authorizeGooglePhotos();
+        return;
+      }
+      if (!currentUser || connection.userId !== currentUser.id) throw new Error("\uC5F0\uACB0\uC744 \uC2DC\uC791\uD55C Google \uACC4\uC815\uC73C\uB85C \uB2E4\uC2DC \uB85C\uADF8\uC778\uD574 \uC8FC\uC138\uC694.");
+      if (!project || connection.projectId !== project.id || connection.chapterId !== activeChapterId) throw new Error("\uC5F0\uACB0\uC744 \uC2DC\uC791\uD588\uB358 \uCC55\uD130\uB85C \uB3CC\uC544\uAC00 Google \uD3EC\uD1A0\uB97C \uB20C\uB7EC \uC8FC\uC138\uC694.");
+      pickerWindow = window.open("about:blank", "_blank");
+      if (!pickerWindow) throw new Error("Google \uD3EC\uD1A0 \uC120\uD0DD\uCC3D\uC744 \uC5F4 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4. \uC774 \uC0AC\uC774\uD2B8\uC758 \uD31D\uC5C5\uC744 \uD5C8\uC6A9\uD574 \uC8FC\uC138\uC694.");
+      const result = await supabaseClient.auth.getSession();
+      token = result.data && result.data.session && result.data.session.provider_token;
+      if (!token) {
+        connection = null;
+        throw new Error("Google \uD3EC\uD1A0 \uC5F0\uACB0\uC774 \uB9CC\uB8CC\uB418\uC5C8\uC2B5\uB2C8\uB2E4. \uBC84\uD2BC\uC744 \uB2E4\uC2DC \uB20C\uB7EC \uC5F0\uACB0\uD574 \uC8FC\uC138\uC694.");
+      }
+      status.textContent = "Google \uD3EC\uD1A0 \uC120\uD0DD\uCC3D\uC744 \uC5EC\uB294 \uC911\u2026";
+      session = await googlePhotosRequest("sessions", token, { method: "POST", body: "{}" });
+      const pickerUrl = new URL(session.pickerUri);
+      if (pickerUrl.protocol !== "https:" || pickerUrl.hostname !== "photos.google.com") throw new Error("Google \uD3EC\uD1A0 \uC120\uD0DD\uCC3D \uC8FC\uC18C\uB97C \uD655\uC778\uD560 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4.");
+      pickerWindow.location.href = session.pickerUri.replace(/\/$/, "") + "/autoclose";
+      cancel.hidden = false;
+      status.textContent = "Google \uD3EC\uD1A0\uC5D0\uC11C \uC0AC\uC9C4\uC744 \uACE0\uB978 \uB4A4 \uC644\uB8CC\uB97C \uB20C\uB7EC \uC8FC\uC138\uC694.";
+      const originalProject = project, chapterId = activeChapterId;
+      const deadline = Date.now() + Math.min(3e5, googlePhotosDuration(session.pollingConfig && session.pollingConfig.timeoutIn, 3e5));
+      while (!session.mediaItemsSet) {
+        if (operation.cancelled) throw new Error("\uC0AC\uC9C4 \uC120\uD0DD\uC744 \uCDE8\uC18C\uD588\uC2B5\uB2C8\uB2E4.");
+        if (project !== originalProject || activeChapterId !== chapterId) throw new Error("\uCC55\uD130\uAC00 \uBC14\uB00C\uC5B4 \uC0AC\uC9C4 \uAC00\uC838\uC624\uAE30\uB97C \uC911\uB2E8\uD588\uC2B5\uB2C8\uB2E4.");
+        if (Date.now() >= deadline) throw new Error("\uC0AC\uC9C4 \uC120\uD0DD \uC2DC\uAC04\uC774 \uC9C0\uB0AC\uC2B5\uB2C8\uB2E4. \uB2E4\uC2DC \uC2DC\uB3C4\uD574 \uC8FC\uC138\uC694.");
+        await new Promise((resolve) => setTimeout(resolve, Math.max(1e3, googlePhotosDuration(session.pollingConfig && session.pollingConfig.pollInterval, 3e3))));
+        session = await googlePhotosRequest("sessions/" + encodeURIComponent(session.id), token);
+      }
+      let nextPageToken = "", imported = 0;
+      do {
+        const page = await googlePhotosRequest("mediaItems?sessionId=" + encodeURIComponent(session.id) + (nextPageToken ? "&pageToken=" + encodeURIComponent(nextPageToken) : ""), token);
+        for (const item of page.mediaItems || []) {
+          if (operation.cancelled || project !== originalProject || activeChapterId !== chapterId) throw new Error("\uC0AC\uC9C4 \uAC00\uC838\uC624\uAE30\uAC00 \uC911\uB2E8\uB418\uC5C8\uC2B5\uB2C8\uB2E4.");
+          if (!item.mediaFile || !/^image\//.test(item.mediaFile.mimeType)) continue;
+          const url = new URL(item.mediaFile.baseUrl);
+          if (url.protocol !== "https:" || !url.hostname.endsWith(".googleusercontent.com")) throw new Error("\uC0AC\uC9C4 \uC8FC\uC18C\uB97C \uD655\uC778\uD560 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4.");
+          status.textContent = "\uC120\uD0DD\uD55C \uC0AC\uC9C4\uC744 \uAC00\uC838\uC624\uB294 \uC911\u2026";
+          const response = await fetch(url.href + "=w1280-h1280", { headers: { Authorization: "Bearer " + token } });
+          if (!response.ok) throw new Error(googlePhotosError(response.status));
+          const blob = await response.blob();
+          if (operation.cancelled || project !== originalProject || activeChapterId !== chapterId) throw new Error("\uCC55\uD130\uAC00 \uBC14\uB00C\uC5B4 \uC0AC\uC9C4 \uAC00\uC838\uC624\uAE30\uB97C \uC911\uB2E8\uD588\uC2B5\uB2C8\uB2E4.");
+          const count = await importChapterPhotoFiles([blob]);
+          if (!count) throw new Error(status.textContent || "\uC0AC\uC9C4 \uC800\uC7A5\uC5D0 \uC2E4\uD328\uD588\uC2B5\uB2C8\uB2E4.");
+          imported += count;
+        }
+        nextPageToken = page.nextPageToken || "";
+      } while (nextPageToken);
+      status.textContent = imported ? "Google \uD3EC\uD1A0 \uC0AC\uC9C4 " + imported + "\uC7A5 \uCD94\uAC00 \uC644\uB8CC" : "\uC120\uD0DD\uD55C \uD56D\uBAA9\uC5D0 \uAC00\uC838\uC62C \uC0AC\uC9C4\uC774 \uC5C6\uC2B5\uB2C8\uB2E4. \uB3D9\uC601\uC0C1\uC740 \uC9C0\uC6D0\uD558\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.";
     } catch (error) {
-      status.textContent = error.message;
+      status.textContent = error instanceof TypeError ? "Google \uD3EC\uD1A0 \uC5F0\uACB0 \uB610\uB294 \uC0AC\uC9C4 \uB2E4\uC6B4\uB85C\uB4DC\uAC00 \uBE0C\uB77C\uC6B0\uC800\uC5D0\uC11C \uCC28\uB2E8\uB418\uC5C8\uC2B5\uB2C8\uB2E4. \uAE30\uAE30\uC5D0 \uC800\uC7A5\uD55C \uB4A4 \uC0AC\uC9C4 \uCD94\uAC00\uB97C \uC774\uC6A9\uD574 \uC8FC\uC138\uC694." : error.message;
+      if (/접근 권한|만료/.test(status.textContent)) {
+        connection = null;
+        sessionStorage.removeItem("monote-photos-connect");
+      }
     } finally {
+      if (session && token) googlePhotosRequest("sessions/" + encodeURIComponent(session.id), token, { method: "DELETE" }).catch(() => {
+      });
+      if (pickerWindow && !pickerWindow.closed) pickerWindow.close();
+      token = null;
+      googlePhotosOperation = null;
+      cancel.hidden = true;
       button.disabled = false;
     }
   });
@@ -652,6 +797,7 @@ async function initializeApp() {
   initBookDialogController("edit-book");
   setupEventListeners();
   setupChapterPhotos();
+  setupGooglePhotos();
   setupWritingViewport();
   renderBookshelf();
   processOfflineQueue();

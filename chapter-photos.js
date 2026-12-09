@@ -73,7 +73,13 @@ function setupChapterPhotos() {
     button.addEventListener('click', () => input.click());
     input.addEventListener('change', async () => {
         const files = Array.from(input.files || []); input.value = '';
-        const originalProject = project;
+        await importChapterPhotoFiles(files);
+    });
+}
+async function importChapterPhotoFiles(files) {
+    const button = document.getElementById('add-chapter-photo');
+    const status = document.getElementById('photo-upload-status');
+    const originalProject = project;
         const chapter = project && project.chapters.find(ch => ch.id === activeChapterId);
         if (!chapter || !files.length) return;
         button.disabled = true; status.textContent = '사진 압축 중…';
@@ -99,7 +105,7 @@ function setupChapterPhotos() {
             }
             status.textContent = added + '장 추가 완료';
             document.getElementById('chapter-photos').scrollIntoView({ block: 'nearest' });
+            return added;
         } catch (error) { status.textContent = error.message; }
         finally { button.disabled = false; }
-    });
 }

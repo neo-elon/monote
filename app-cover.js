@@ -605,6 +605,7 @@ async function initializeApp() {
     initBookDialogController('edit-book');
     setupEventListeners();
     setupChapterPhotos();
+    setupGooglePhotos();
     setupWritingViewport();
     renderBookshelf();
     
