@@ -262,6 +262,12 @@ function mergeProjects(localProj, serverProj) {
             if (localCh.content !== serverCh.content) {
                 mergedCh.content = mergeText(localCh.content, serverCh.content);
             }
+            const photoMap = new Map();
+            [...(serverCh.photos || []), ...(localCh.photos || [])].forEach(photo => {
+                const previous = photoMap.get(photo.id);
+                if (!previous || (photo.updatedAt || 0) >= (previous.updatedAt || 0)) photoMap.set(photo.id, photo);
+            });
+            if (photoMap.size) mergedCh.photos = Array.from(photoMap.values());
             mergedChapters.push(mergedCh);
             serverChMap.delete(localCh.id);
         } else {
@@ -357,6 +363,7 @@ async function processOfflineQueue() {
                                             chapterTitleInput.value = ch.title || '';
                                             if (chapterSubtitleInput) chapterSubtitleInput.value = ch.subtitle || '';
                                             chapterContentTextarea.value = ch.content || '';
+                                            renderChapterPhotos();
                                             updateEditorCounts();
                                         }
                                     }
@@ -597,6 +604,7 @@ async function initializeApp() {
     initBookDialogController('new-book');
     initBookDialogController('edit-book');
     setupEventListeners();
+    setupChapterPhotos();
     setupWritingViewport();
     renderBookshelf();
     
@@ -2121,6 +2129,8 @@ function openChapterEditor(chapterId) {
         chapterSubtitleInput.value = chapter.subtitle || '';
     }
     chapterContentTextarea.value = chapter.content || '';
+    renderChapterPhotos();
+    document.getElementById('photo-upload-status').textContent = '';
     
     // Update Character & Word Counts
     updateEditorCounts();

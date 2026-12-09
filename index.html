@@ -315,6 +315,8 @@
                                     </svg>
                                     개요
                                 </button>
+                                <button id="add-chapter-photo" type="button" class="btn-flat btn-sm">사진 추가</button>
+                                <input id="chapter-photo-input" type="file" accept="image/*" multiple hidden>
                                 <button id="copy-chapter-btn" class="btn-flat btn-sm" title="제목과 본문 복사" style="background: transparent; color: var(--text-primary); border-color: var(--border-color); display: flex; align-items: center; gap: 0.25rem;">
                                     <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                                         <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
@@ -352,6 +354,8 @@
                                     placeholder="이곳에 이야기를 펼쳐나가세요..."></textarea>
                             </div>
 
+                            <div id="chapter-photos" class="chapter-photos"></div>
+                            <p id="photo-upload-status" class="photo-upload-status" role="status" aria-live="polite"></p>
                         </div>
 
                         <div class="editor-footer">

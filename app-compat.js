@@ -15,6 +15,138 @@ var __spreadValues = (a, b) => {
     }
   return a;
 };
+function visibleChapterPhotos(chapter) {
+  return (chapter.photos || []).filter((photo) => !photo.deletedAt);
+}
+function photoSize(bytes) {
+  return Math.max(1, Math.round(bytes / 1024)) + " KB";
+}
+function renderChapterPhotos() {
+  const gallery = document.getElementById("chapter-photos");
+  if (!gallery) return;
+  gallery.textContent = "";
+  const chapter = project && project.chapters.find((ch) => ch.id === activeChapterId);
+  if (!chapter) return;
+  visibleChapterPhotos(chapter).forEach((photo) => {
+    if (!/^data:image\/(jpeg|png|webp);base64,/.test(photo.src || "")) return;
+    const figure = document.createElement("figure");
+    figure.className = "chapter-photo";
+    const img = document.createElement("img");
+    img.src = photo.src;
+    if (photo.width && photo.height) {
+      img.width = photo.width;
+      img.height = photo.height;
+    }
+    img.alt = photo.caption || "\uCC55\uD130 \uC0AC\uC9C4";
+    img.loading = "lazy";
+    const caption = document.createElement("input");
+    caption.type = "text";
+    caption.maxLength = 500;
+    caption.className = "input-flat";
+    caption.placeholder = "\uC0AC\uC9C4 \uC124\uBA85 (\uC120\uD0DD)";
+    caption.value = photo.caption || "";
+    caption.setAttribute("aria-label", "\uC0AC\uC9C4 \uC124\uBA85");
+    caption.addEventListener("input", () => {
+      photo.caption = caption.value;
+      photo.updatedAt = Date.now();
+      img.alt = photo.caption || "\uCC55\uD130 \uC0AC\uC9C4";
+      triggerSave();
+    });
+    const info = document.createElement("div");
+    info.className = "photo-info";
+    const size = document.createElement("span");
+    size.textContent = "\uC6D0\uBCF8 " + photoSize(photo.originalBytes || photo.bytes) + " \u2192 " + photoSize(photo.bytes);
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "btn-flat btn-sm";
+    remove.textContent = "\uC0AC\uC9C4 \uC0AD\uC81C";
+    remove.addEventListener("click", () => {
+      if (!confirm("\uC774 \uC0AC\uC9C4\uC744 \uC0AD\uC81C\uD560\uAE4C\uC694?")) return;
+      photo.deletedAt = Date.now();
+      photo.updatedAt = photo.deletedAt;
+      delete photo.src;
+      triggerSave();
+      renderChapterPhotos();
+    });
+    info.append(size, remove);
+    figure.append(img, caption, info);
+    gallery.appendChild(figure);
+  });
+}
+async function compressChapterPhoto(file) {
+  if (!/^image\//.test(file.type) || file.size > 40 * 1024 * 1024) {
+    throw new Error("40MB \uC774\uD558\uC758 \uC0AC\uC9C4 \uD30C\uC77C\uC744 \uC120\uD0DD\uD574 \uC8FC\uC138\uC694.");
+  }
+  const url = URL.createObjectURL(file);
+  try {
+    const image = await new Promise((resolve, reject) => {
+      const img = new Image();
+      img.onload = () => resolve(img);
+      img.onerror = () => reject(new Error("\uC0AC\uC9C4\uC744 \uC5F4\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4. JPG\xB7PNG\xB7WebP\uB85C \uB2E4\uC2DC \uC120\uD0DD\uD574 \uC8FC\uC138\uC694."));
+      img.src = url;
+    });
+    const canvas = document.createElement("canvas");
+    let scale = Math.min(1, 1280 / Math.max(image.naturalWidth, image.naturalHeight));
+    for (let attempt = 0; attempt < 12; attempt++) {
+      canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
+      canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
+      const ctx = canvas.getContext("2d");
+      if (!ctx) throw new Error("\uC774 \uBE0C\uB77C\uC6B0\uC800\uC5D0\uC11C \uC0AC\uC9C4 \uC555\uCD95\uC744 \uC0AC\uC6A9\uD560 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4.");
+      ctx.fillStyle = "#fff";
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
+      const src = canvas.toDataURL("image/jpeg", Math.max(0.45, 0.8 - attempt * 0.07));
+      const bytes = Math.floor((src.length - src.indexOf(",") - 1) * 3 / 4);
+      if (bytes <= 160 * 1024) return { src, bytes, width: canvas.width, height: canvas.height, originalBytes: file.size };
+      scale *= 0.84;
+    }
+    throw new Error("\uC0AC\uC9C4 \uC6A9\uB7C9\uC744 \uCDA9\uBD84\uD788 \uC904\uC774\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4. \uB2E4\uB978 \uC0AC\uC9C4\uC744 \uC120\uD0DD\uD574 \uC8FC\uC138\uC694.");
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+function setupChapterPhotos() {
+  const button = document.getElementById("add-chapter-photo");
+  const input = document.getElementById("chapter-photo-input");
+  const status = document.getElementById("photo-upload-status");
+  button.addEventListener("click", () => input.click());
+  input.addEventListener("change", async () => {
+    const files = Array.from(input.files || []);
+    input.value = "";
+    const originalProject = project;
+    const chapter = project && project.chapters.find((ch) => ch.id === activeChapterId);
+    if (!chapter || !files.length) return;
+    button.disabled = true;
+    status.textContent = "\uC0AC\uC9C4 \uC555\uCD95 \uC911\u2026";
+    let added = 0;
+    try {
+      for (const file of files) {
+        const encoded = await compressChapterPhoto(file);
+        if (project !== originalProject || activeChapterId !== chapter.id) throw new Error("\uD654\uBA74\uC774 \uBC14\uB00C\uC5B4 \uC0AC\uC9C4 \uCD94\uAC00\uB97C \uC911\uB2E8\uD588\uC2B5\uB2C8\uB2E4. \uC6D0\uB798 \uCC55\uD130\uC5D0\uC11C \uB2E4\uC2DC \uC120\uD0DD\uD574 \uC8FC\uC138\uC694.");
+        const photos = chapter.photos || [];
+        const photo = Object.assign(encoded, { id: "photo-" + Date.now() + "-" + Math.random().toString(36).slice(2), caption: "", updatedAt: Date.now() });
+        chapter.photos = photos.concat(photo);
+        const serialized = JSON.stringify(projects.map((item) => item.id === originalProject.id ? originalProject : item));
+        try {
+          if (serialized.length > 18e5) throw new Error("capacity");
+          window.localStorage.setItem("monote-projects", serialized);
+        } catch (_) {
+          chapter.photos = photos;
+          throw new Error("\uC0AC\uC9C4\uC744 \uC800\uC7A5\uD560 \uACF5\uAC04\uC774 \uBD80\uC871\uD569\uB2C8\uB2E4. JSON \uBC31\uC5C5 \uD6C4 \uBD88\uD544\uC694\uD55C \uC0AC\uC9C4\uC744 \uC815\uB9AC\uD574 \uC8FC\uC138\uC694. \uC6D0\uACE0\uB294 \uC720\uC9C0\uB429\uB2C8\uB2E4.");
+        }
+        triggerSave();
+        added++;
+        renderChapterPhotos();
+      }
+      status.textContent = added + "\uC7A5 \uCD94\uAC00 \uC644\uB8CC";
+      document.getElementById("chapter-photos").scrollIntoView({ block: "nearest" });
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      button.disabled = false;
+    }
+  });
+}
 const storage = {
   _data: {},
   getItem(key) {
@@ -245,6 +377,12 @@ function mergeProjects(localProj, serverProj) {
       if (localCh.content !== serverCh.content) {
         mergedCh.content = mergeText(localCh.content, serverCh.content);
       }
+      const photoMap = /* @__PURE__ */ new Map();
+      [...serverCh.photos || [], ...localCh.photos || []].forEach((photo) => {
+        const previous = photoMap.get(photo.id);
+        if (!previous || (photo.updatedAt || 0) >= (previous.updatedAt || 0)) photoMap.set(photo.id, photo);
+      });
+      if (photoMap.size) mergedCh.photos = Array.from(photoMap.values());
       mergedChapters.push(mergedCh);
       serverChMap.delete(localCh.id);
     } else {
@@ -315,6 +453,7 @@ async function processOfflineQueue() {
                       chapterTitleInput.value = ch.title || "";
                       if (chapterSubtitleInput) chapterSubtitleInput.value = ch.subtitle || "";
                       chapterContentTextarea.value = ch.content || "";
+                      renderChapterPhotos();
                       updateEditorCounts();
                     }
                   }
@@ -512,6 +651,7 @@ async function initializeApp() {
   initBookDialogController("new-book");
   initBookDialogController("edit-book");
   setupEventListeners();
+  setupChapterPhotos();
   setupWritingViewport();
   renderBookshelf();
   processOfflineQueue();
@@ -1700,6 +1840,8 @@ function openChapterEditor(chapterId) {
     chapterSubtitleInput.value = chapter.subtitle || "";
   }
   chapterContentTextarea.value = chapter.content || "";
+  renderChapterPhotos();
+  document.getElementById("photo-upload-status").textContent = "";
   updateEditorCounts();
   showWritingScreen();
   adjustTitleHeight();
